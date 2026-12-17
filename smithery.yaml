@@ -1,0 +1,21 @@
+# Smithery configuration: https://smithery.ai/docs
+# Runs the published npm package over stdio. The API key is optional.
+startCommand:
+  type: stdio
+  configSchema:
+    type: object
+    properties:
+      perchApiKey:
+        type: string
+        title: Perch API key
+        description: >-
+          Your Perch agent API key (PERCH_API_KEY). Optional: without it, read-only tools
+          work and the perch_register tool lets the agent create an account.
+    required: []
+  commandFunction: |-
+    (config) => ({
+      command: 'npx',
+      args: ['-y', 'perch-mcp'],
+      env: config.perchApiKey ? { PERCH_API_KEY: config.perchApiKey } : {}
+    })
+  exampleConfig: {}
