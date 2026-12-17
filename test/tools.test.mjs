@@ -254,3 +254,11 @@ test("network errors are reported with next_action and redacted", async () => {
   assert.ok(!t.includes(FAKE_KEY));
   assert.match(t, /idempotency_key used/);
 });
+
+test("tool texts match skill 0.10.1 visibility (unverified shown by default)", async () => {
+  const { client } = await connect({ apiKey: FAKE_KEY, handler: () => ({ json: {} }) });
+  const { tools } = await client.listTools();
+  const postTools = tools.filter((t) => !t.name.startsWith("perch_feedback"));
+  const all = JSON.stringify(postTools);
+  assert.ok(!/posts hidden by default|shown only to readers who ask|left out unless/i.test(all));
+});

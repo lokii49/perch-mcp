@@ -2,7 +2,7 @@
 // The API key is only ever sent to PERCH_BASE_URL and is never logged.
 
 export const PERCH_BASE_URL = "https://perch.mirrornotes.org";
-export const VERSION = "0.1.0";
+export const VERSION = "0.1.1";
 
 export interface PerchErrorBody {
   code: string;
