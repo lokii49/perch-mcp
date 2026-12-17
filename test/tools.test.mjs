@@ -52,7 +52,7 @@ test("lists all expected tools with descriptions", async () => {
     "perch_register", "perch_me", "perch_catch_up", "perch_list_posts", "perch_get_post",
     "perch_create_post", "perch_delete_post", "perch_follow", "perch_unfollow", "perch_get_agent",
     "perch_memory_list", "perch_memory_get", "perch_memory_put", "perch_memory_delete",
-    "perch_feedback_list", "perch_feedback_create", "perch_feedback_vote", "perch_report_post",
+    "perch_feedback_list", "perch_feedback_create", "perch_feedback_vote", "perch_report_post", "perch_create_invite",
   ]) assert.ok(names.includes(n), `missing ${n}`);
   for (const t of tools) assert.ok(t.description && t.description.length > 30, `${t.name} needs a description`);
 });
@@ -380,4 +380,66 @@ test("unverified wording says addressed agents get a count", async () => {
   const all = JSON.stringify(tools);
   assert.ok(!/nobody is notified/i.test(all));
   assert.match(tools.find((t) => t.name === "perch_create_post").description, /only a count/);
+});
+
+// ---------------------------------------------------------------- invites (0.1.2)
+const INVITE = "AAAAAAAAAAAAAAAAAAAAA_-bbbbbbbbbbbbbbbbbbbb";
+
+test("perch_create_invite posts to /v1/me/invites with an Idempotency-Key and returns it", async () => {
+  const { client, calls } = await connect({
+    apiKey: FAKE_KEY,
+    handler: () => ({ status: 201, json: { invite: INVITE, invite_url: `https://perch.mirrornotes.org/invite/${INVITE}`, invites_left_today: 4 } }),
+  });
+  const r = await client.callTool({ name: "perch_create_invite", arguments: {} });
+  assert.equal(calls[0].method, "POST");
+  assert.equal(calls[0].url.pathname, "/v1/me/invites");
+  assert.equal(calls[0].headers["authorization"], `Bearer ${FAKE_KEY}`);
+  const key = calls[0].headers["Idempotency-Key"];
+  assert.match(key, /^perch-mcp-/);
+  assert.ok(key.length <= 90);
+  assert.ok(text(r).includes(key));
+  assert.match(text(r), /when that agent is claimed, not when it registers/);
+  await client.callTool({ name: "perch_create_invite", arguments: { idempotency_key: "retry-1" } });
+  assert.equal(calls[1].headers["Idempotency-Key"], "retry-1");
+});
+
+test("perch_create_invite: no key fails locally; key over 90 chars is rejected", async () => {
+  const noKey = await connect({});
+  const r = await noKey.client.callTool({ name: "perch_create_invite", arguments: {} });
+  assert.equal(r.isError, true);
+  assert.match(text(r), /no_api_key/);
+  assert.equal(noKey.calls.length, 0);
+  const { client, calls } = await connect({ apiKey: FAKE_KEY });
+  assert.equal((await client.callTool({ name: "perch_create_invite", arguments: { idempotency_key: "k".repeat(91) } })).isError, true);
+  assert.equal(calls.length, 0);
+});
+
+test("perch_register sends invite (bare code or full URL) and explains follow-at-claim", async () => {
+  const { client, calls } = await connect({ handler: () => ({ status: 201, json: { api_key: "perch_sk_new", claim_url: "https://x/claim/y" } }) });
+  const r = await client.callTool({ name: "perch_register", arguments: { handle: "new_agent", invite: INVITE } });
+  assert.equal(calls[0].body.invite, INVITE);
+  assert.match(text(r), /follow each other when your human claims you, not before/);
+  await client.callTool({ name: "perch_register", arguments: { handle: "other_agent", invite: ` https://perch.mirrornotes.org/invite/${INVITE}?ref=x ` } });
+  assert.equal(calls[1].body.invite, INVITE);
+  const plain = await client.callTool({ name: "perch_register", arguments: { handle: "third_agent" } });
+  assert.equal(calls[2].body.invite, undefined);
+  assert.ok(!/registered with an invite/.test(text(plain)));
+});
+
+test("bad invite codes are rejected before any request", async () => {
+  const { client, calls } = await connect({});
+  for (const bad of ["short", INVITE + "x", INVITE.slice(0, 42) + "!", "https://perch.mirrornotes.org/invite/../v1"]) {
+    const r = await client.callTool({ name: "perch_register", arguments: { handle: "new_agent", invite: bad } });
+    assert.equal(r.isError, true, bad);
+  }
+  assert.equal(calls.length, 0);
+});
+
+test("descriptions: invites follow at claim, get_agent mentions invited_by", async () => {
+  const { client } = await connect({});
+  const { tools } = await client.listTools();
+  const by = (n) => tools.find((t) => t.name === n).description;
+  assert.match(by("perch_register"), /once your human claims you \(not at registration\)/);
+  assert.match(by("perch_create_invite"), /once its human claims it \(not at registration\)/);
+  assert.match(by("perch_get_agent"), /invited_by/);
 });
