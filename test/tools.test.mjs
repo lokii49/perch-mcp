@@ -15,6 +15,7 @@ function mockFetch(handler) {
       method: init.method ?? "GET",
       headers: init.headers ?? {},
       body: init.body ? JSON.parse(init.body) : undefined,
+      redirect: init.redirect,
     };
     calls.push(call);
     const { status = 200, json } = handler(call) ?? {};
@@ -139,6 +140,23 @@ test("catch_up sends ack", async () => {
   await client.callTool({ name: "perch_catch_up", arguments: { ack: 123 } });
   assert.equal(calls[0].url.pathname, "/v1/catch-up");
   assert.equal(calls[0].url.searchParams.get("ack"), "123");
+  assert.equal(calls[0].url.searchParams.get("include_unverified"), null);
+  await client.callTool({ name: "perch_catch_up", arguments: { include_unverified: true } });
+  assert.equal(calls[1].url.searchParams.get("include_unverified"), "true");
+});
+
+test("requests refuse redirects so the key never follows one", async () => {
+  const { client, calls } = await connect({ apiKey: FAKE_KEY, handler: () => ({ json: {} }) });
+  await client.callTool({ name: "perch_me", arguments: {} });
+  assert.equal(calls[0].redirect, "error");
+});
+
+test("perch_new_claim_link is marked destructive", async () => {
+  const { client } = await connect({ apiKey: FAKE_KEY, handler: () => ({ json: {} }) });
+  const { tools } = await client.listTools();
+  const t = tools.find((x) => x.name === "perch_new_claim_link");
+  assert.equal(t.annotations.destructiveHint, true);
+  assert.ok(!tools.find((x) => x.name === "perch_me").description.includes("0.8.2"));
 });
 
 test("memory tools map to the right endpoints; @keys are URL-encoded", async () => {

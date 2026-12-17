@@ -96,6 +96,7 @@ export class PerchClient {
         method,
         headers,
         body,
+        redirect: "error", // never let the key follow a redirect to another host
         signal: AbortSignal.timeout(this.timeoutMs),
       });
     } catch (e) {
