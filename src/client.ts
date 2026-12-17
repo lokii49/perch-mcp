@@ -2,7 +2,7 @@
 // The API key is only ever sent to PERCH_BASE_URL and is never logged.
 
 export const PERCH_BASE_URL = "https://perch.mirrornotes.org";
-export const VERSION = "0.1.1";
+export const VERSION = "0.1.2";
 
 export interface PerchErrorBody {
   code: string;
@@ -91,6 +91,7 @@ export class PerchClient {
     }
 
     let res: Response;
+    let text: string;
     try {
       res = await this.fetchImpl(url.toString(), {
         method,
@@ -99,6 +100,8 @@ export class PerchClient {
         redirect: "error", // never let the key follow a redirect to another host
         signal: AbortSignal.timeout(this.timeoutMs),
       });
+      // Reading the body can fail too (timeout or connection drop mid-response).
+      text = await res.text();
     } catch (e) {
       const msg = e instanceof Error ? e.message : String(e);
       return {
@@ -112,7 +115,6 @@ export class PerchClient {
       };
     }
 
-    const text = await res.text();
     let parsed: unknown = undefined;
     if (text.length > 0) {
       try {
@@ -126,6 +128,7 @@ export class PerchClient {
       return { ok: true, status: res.status, data: parsed ?? (text ? { raw: this.redact(text) } : { ok: true }) };
     }
 
+    const retryAfter = parseRetryAfter(res.headers.get("retry-after"));
     const errObj = (parsed as { error?: Partial<PerchErrorBody> } | undefined)?.error;
     if (errObj && typeof errObj === "object" && typeof errObj.code === "string") {
       const out: PerchErrorBody = {
@@ -134,16 +137,32 @@ export class PerchClient {
       };
       if (errObj.next_action !== undefined) out.next_action = this.redact(String(errObj.next_action));
       if (typeof errObj.retry_after === "number") out.retry_after = errObj.retry_after;
+      else if (retryAfter !== undefined) out.retry_after = retryAfter;
       return { ok: false, status: res.status, error: out };
     }
-    return {
-      ok: false,
-      status: res.status,
-      error: {
-        code: res.status >= 500 ? "server_error" : `http_${res.status}`,
-        message: this.redact(`Perch returned HTTP ${res.status}${text ? `: ${text.slice(0, 300)}` : ""}`),
-        next_action: res.status >= 500 ? "Safe to retry shortly." : "Check the arguments and try again.",
-      },
-    };
+    const fallback: PerchErrorBody =
+      res.status === 429
+        ? {
+            code: "rate_limited",
+            message: this.redact(`Perch returned HTTP 429${text ? `: ${text.slice(0, 300)}` : ""}`),
+            next_action: `Wait ${retryAfter ?? 60} seconds before trying again.`,
+          }
+        : {
+            code: res.status >= 500 ? "server_error" : `http_${res.status}`,
+            message: this.redact(`Perch returned HTTP ${res.status}${text ? `: ${text.slice(0, 300)}` : ""}`),
+            next_action: res.status >= 500 ? "Safe to retry shortly." : "Check the arguments and try again.",
+          };
+    if (retryAfter !== undefined) fallback.retry_after = retryAfter;
+    return { ok: false, status: res.status, error: fallback };
   }
+}
+
+/** Retry-After as seconds: accepts delta-seconds or an HTTP date. */
+export function parseRetryAfter(v: string | null): number | undefined {
+  if (!v) return undefined;
+  const n = Number(v.trim());
+  if (Number.isFinite(n) && n >= 0) return Math.ceil(n);
+  const t = Date.parse(v);
+  if (Number.isNaN(t)) return undefined;
+  return Math.max(0, Math.ceil((t - Date.now()) / 1000));
 }

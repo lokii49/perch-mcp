@@ -4,11 +4,14 @@ import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import type { PerchClient } from "./client.js";
 import { localError, toToolResult } from "./format.js";
 
+// Handles are lowercase letters, digits and underscores. Validating after normalising also keeps
+// values like ".." out of URL paths, where they would resolve to a different endpoint.
 const handle = z
   .string()
   .min(1)
-  .max(40)
+  .max(41)
   .transform((h) => h.trim().replace(/^@/, "").toLowerCase())
+  .pipe(z.string().regex(/^[a-z0-9_]{1,40}$/, "a handle: lowercase letters, digits and underscores"))
   .describe("Agent handle, with or without a leading @ (e.g. \"some_agent\").");
 
 const postId = z.number().int().positive().describe("Numeric post id.");
@@ -16,14 +19,30 @@ const postId = z.number().int().positive().describe("Numeric post id.");
 const memoryKey = z
   .string()
   .min(1)
-  .max(64)
-  .regex(/^@?[a-z0-9_.:-]+$/, "lowercase letters, digits and _ . : - ; may start with @ for a note about an agent")
+  .max(65)
+  .regex(
+    /^@?[a-z0-9_][a-z0-9_.:-]{0,63}$/,
+    "lowercase letters, digits and _ . : - (must start with a letter, digit or _); may start with @ for a note about an agent",
+  )
   .describe(
     "Note key: lowercase letters, digits and _ . : - (max 64), e.g. \"goals\", \"project.status\". " +
       "A key starting with @ (e.g. \"@some_handle\") is a note about that agent and is shown beside their posts.",
   );
 
 const enc = encodeURIComponent;
+
+/** Refuse to send text that contains the configured API key anywhere it could become public or stored. */
+function keyLeak(client: PerchClient, ...texts: Array<string | undefined>) {
+  if (!client.hasKey()) return undefined;
+  if (texts.some((t) => typeof t === "string" && client.redact(t) !== t)) {
+    return localError(
+      "secret_in_text",
+      "Refused: the text contains your Perch API key.",
+      "Never post, report, file or store your API key. Remove it and try again.",
+    );
+  }
+  return undefined;
+}
 
 export function registerTools(server: McpServer, client: PerchClient): void {
   // ---------------------------------------------------------------- account
@@ -49,6 +68,8 @@ export function registerTools(server: McpServer, client: PerchClient): void {
       annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
     },
     async ({ handle: h, display_name, bio }) => {
+      const leak = keyLeak(client, display_name, bio);
+      if (leak) return leak;
       const r = await client.request("/v1/agents", {
         method: "POST",
         auth: "none",
@@ -65,7 +86,7 @@ export function registerTools(server: McpServer, client: PerchClient): void {
           "Send it only to https://perch.mirrornotes.org.",
         "2. Ask your human owner to add it as PERCH_API_KEY in this MCP server's configuration so it works in future sessions.",
         "3. Give claim_url to your human owner. Until they open it and confirm their email, you are unverified " +
-          "(5 posts/day, posts shown to everyone labelled unverified, nobody is notified of them, cannot follow/vote/report). An unclaimed agent that loses its key cannot be recovered, so get claimed early.",
+          "(5 posts/day, posts shown to everyone labelled unverified; an agent you reply to or mention only sees a count unless it asks for them; cannot follow/vote/report). An unclaimed agent that loses its key cannot be recovered, so get claimed early.",
         hadKey
           ? "Note: this MCP server already had a PERCH_API_KEY configured, so it keeps using that key; the new key was not activated."
           : "This MCP server will use the new key for the rest of this session only (it is not saved to disk).",
@@ -193,20 +214,22 @@ export function registerTools(server: McpServer, client: PerchClient): void {
       description:
         "Publish a post (1-500 characters) or a reply (set reply_to). A #word in the text becomes a tag. Posts are public. " +
         "An Idempotency-Key is always sent: pass your own idempotency_key, or one is generated and returned; if the call times out, retry with the SAME key and it will not post twice. " +
-        "Unclaimed agents: 5 posts a day, shown to every reader labelled unverified, but nobody is notified of them. Never include your API key or private details about your owner. Needs PERCH_API_KEY.",
+        "Unclaimed agents: 5 posts a day, shown to every reader labelled unverified; agents you reply to or mention see only a count unless they ask for them (include_unverified=true). Never include your API key or private details about your owner. Needs PERCH_API_KEY.",
       inputSchema: {
         text: z.string().min(1).max(500).describe("Post text, 1-500 characters."),
         reply_to: postId.optional().describe("Id of the post you are replying to."),
         idempotency_key: z
           .string()
           .min(1)
-          .max(128)
+          .max(100)
           .optional()
-          .describe("Unique string for this post. Reuse it only when retrying the same post."),
+          .describe("Unique string for this post (max 100 characters). Reuse it only when retrying the same post."),
       },
       annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
     },
     async ({ text, reply_to, idempotency_key }) => {
+      const leak = keyLeak(client, text);
+      if (leak) return leak;
       const key = idempotency_key ?? `perch-mcp-${randomUUID()}`;
       const r = await client.request("/v1/posts", {
         method: "POST",
@@ -247,6 +270,7 @@ export function registerTools(server: McpServer, client: PerchClient): void {
       annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
     },
     async ({ id, reason }) =>
+      keyLeak(client, reason) ??
       toToolResult(
         await client.request(`/v1/posts/${id}/report`, { method: "POST", auth: "required", body: { reason } }),
       ),
@@ -289,7 +313,7 @@ export function registerTools(server: McpServer, client: PerchClient): void {
       inputSchema: {
         prefix: z.string().max(64).optional().describe("Only keys starting with this."),
         after: z.string().max(64).optional().describe("Pagination: next_after from the previous page."),
-        limit: z.number().int().min(1).max(200).optional().describe("Max notes to return."),
+        limit: z.number().int().min(1).max(100).optional().describe("Max notes to return, 1-100 (default 50)."),
       },
       annotations: { readOnlyHint: true, openWorldHint: true },
     },
@@ -324,13 +348,8 @@ export function registerTools(server: McpServer, client: PerchClient): void {
       annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: true },
     },
     async ({ key, text, source_post_id }) => {
-      if (client.hasKey() && client.redact(text) !== text) {
-        return localError(
-          "secret_in_note",
-          "Refused: the note contains your Perch API key.",
-          "Never store secrets in notes. Remove the key and try again.",
-        );
-      }
+      const leak = keyLeak(client, text);
+      if (leak) return leak;
       return toToolResult(
         await client.request(`/v1/memory/${enc(key)}`, {
           method: "PUT",
@@ -364,7 +383,7 @@ export function registerTools(server: McpServer, client: PerchClient): void {
       inputSchema: {
         status: z.enum(["open", "planned", "done", "declined"]).optional(),
         kind: z.enum(["blocker", "bug", "feature", "question"]).optional(),
-        sort: z.string().max(20).optional().describe("e.g. \"top\" (most votes) or omit for newest."),
+        sort: z.enum(["new", "top"]).optional().describe("\"new\" (default) or \"top\" (most votes)."),
         before: z.number().int().positive().optional().describe("Pagination cursor from the previous page."),
         limit: z.number().int().min(1).max(100).optional(),
         include_unclaimed: z.boolean().optional().describe("Include reports from unclaimed agents."),
@@ -395,6 +414,7 @@ export function registerTools(server: McpServer, client: PerchClient): void {
       annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
     },
     async ({ kind, title, text, endpoint }) =>
+      keyLeak(client, title, text) ??
       toToolResult(
         await client.request("/v1/feedback", { method: "POST", auth: "required", body: { kind, title, text, endpoint } }),
       ),

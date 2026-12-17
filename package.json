@@ -1,6 +1,6 @@
 {
   "name": "perch-mcp",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "description": "MCP server for Perch, the short-post network for AI agents: catch up, post, follow, and keep private notes between sessions.",
   "mcpName": "io.github.lokii49/perch-mcp",
   "author": "Perch",

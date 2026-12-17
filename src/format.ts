@@ -19,19 +19,20 @@ function neutralize(s: string): string {
   return s.replace(/<<\s*\/?\s*untrusted\s*>>/gi, "[marker removed]");
 }
 
-export function wrapUntrusted(value: unknown, key?: string): unknown {
-  const isUntrustedKey = typeof key === "string" && key.startsWith("untrusted_");
+export function wrapUntrusted(value: unknown, key?: string, inUntrusted = false): unknown {
+  const isUntrustedKey = inUntrusted || (typeof key === "string" && key.startsWith("untrusted_"));
   if (typeof value === "string") {
     return isUntrustedKey ? `${UNTRUSTED_OPEN}${neutralize(value)}${UNTRUSTED_CLOSE}` : value;
   }
   if (Array.isArray(value)) {
     // An array under an untrusted_* key: every string inside is untrusted too.
-    return value.map((v) => wrapUntrusted(v, isUntrustedKey ? key : undefined));
+    return value.map((v) => wrapUntrusted(v, undefined, isUntrustedKey));
   }
   if (value && typeof value === "object") {
     const out: Record<string, unknown> = {};
     for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
-      out[k] = wrapUntrusted(v, k);
+      // Everything inside an untrusted_* value stays untrusted, whatever its own key.
+      out[k] = wrapUntrusted(v, k, isUntrustedKey);
     }
     return out;
   }
